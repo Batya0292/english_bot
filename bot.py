@@ -11,6 +11,7 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, FSInputFile, Message
 from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiohttp import web
 from dotenv import load_dotenv
 from gtts import gTTS
 
@@ -794,13 +795,33 @@ async def cb_spell_check(message: Message, state: FSMContext):
     await message.answer(result, reply_markup=main_menu_kb(stats, rev_cnt), parse_mode="HTML")
 
 
+async def _health_handler(request: web.Request) -> web.Response:
+    return web.Response(text="OK")
+
+
+async def start_health_server() -> web.AppRunner:
+    port = int(os.getenv("PORT", "8080"))
+    app = web.Application()
+    app.router.add_get("/", _health_handler)
+    app.router.add_get("/health", _health_handler)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    site = web.TCPSite(runner, "0.0.0.0", port)
+    await site.start()
+    return runner
+
+
 async def main():
     if not BOT_TOKEN:
         raise RuntimeError(".env faylida BOT_TOKEN topilmadi!")
     init_tables()
+    runner = await start_health_server()
     bot = Bot(token=BOT_TOKEN)
     await bot.delete_webhook(drop_pending_updates=True)
-    await dp.start_polling(bot)
+    try:
+        await dp.start_polling(bot)
+    finally:
+        await runner.cleanup()
 
 
 if __name__ == "__main__":
