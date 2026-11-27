@@ -22,6 +22,7 @@ from gtts import gTTS
 load_dotenv()
 
 BOT_TOKEN = os.getenv("BOT_TOKEN")
+ADMIN_ID = 292912725
 DB_PATH = "words.db"
 AUDIO_DIR = Path("audio_cache")
 AUDIO_DIR.mkdir(exist_ok=True)
@@ -35,7 +36,6 @@ USER_ACTIVE_VERB: dict[int, int] = {}
 class StudyStates(StatesGroup):
     waiting_spelling = State()
     waiting_quiz_ans = State()
-    waiting_verb_quiz_ans = State()
 
 
 def get_conn():
@@ -368,6 +368,51 @@ async def send_voice_for_user(bot: Bot, chat_id: int, kind: str, item_id: int) -
 dp = Dispatcher()
 
 
+@dp.message(Command("admin"))
+async def cmd_admin(message: Message):
+    if message.from_user.id != ADMIN_ID:
+        return
+
+    init_tables()
+    conn = get_conn()
+    cur = conn.cursor()
+
+    total_users = cur.execute("SELECT COUNT(*) FROM user_stats").fetchone()[0]
+    total_learned = cur.execute("SELECT COUNT(*) FROM user_progress").fetchone()[0]
+    top_users = cur.execute(
+        """
+        SELECT s.user_id, s.current_day, s.learned_today, s.streak, s.points,
+               COUNT(p.word_id) AS learned_cnt
+        FROM user_stats s
+        LEFT JOIN user_progress p ON p.user_id = s.user_id
+        GROUP BY s.user_id
+        ORDER BY s.points DESC, learned_cnt DESC
+        LIMIT 15
+        """
+    ).fetchall()
+    conn.close()
+
+    if not top_users:
+        rows_text = "<i>Hozircha foydalanuvchilar yo‘q.</i>"
+    else:
+        lines = []
+        for idx, (u_id, day, today_cnt, streak, pts, l_cnt) in enumerate(top_users, start=1):
+            lines.append(
+                f"{idx}. <code>{u_id}</code> • ⭐ <b>{pts}</b> • 📚 <b>{l_cnt}</b> (bugun: {today_cnt}, kun: {day}, 🔥{streak})"
+            )
+        rows_text = "\n".join(lines)
+
+    await message.answer(
+        f"🛡 <b>ADMIN PANEL</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"• Jami foydalanuvchilar: <b>{total_users}</b>\n"
+        f"• Jami yodlangan so‘zlar (barcha userlar): <b>{total_learned}</b>\n\n"
+        f"<b>Top foydalanuvchilar:</b>\n{rows_text}",
+        reply_markup=main_reply_kb(),
+        parse_mode="HTML",
+    )
+
+
 @dp.message(CommandStart())
 async def cmd_start(message: Message, state: FSMContext):
     await state.clear()
@@ -547,9 +592,11 @@ async def msg_quiz(message: Message, state: FSMContext):
 async def check_quiz_ans(message: Message, state: FSMContext):
     raw = (message.text or "").strip()
     if raw not in {"1", "2", "3", "4"}:
-        # Boshqa bo'lim tugmasi bosilgan bo'lsa, state ni tozalab o'tkazamiz
         await state.clear()
-        await dp.feed_update(message.bot, {"update_id": 0, "message": message})
+        await message.answer(
+            "Test bekor qilindi. Kerakli bo‘lim tugmasini qayta bosing.",
+            reply_markup=main_reply_kb(),
+        )
         return
 
     data = await state.get_data()
