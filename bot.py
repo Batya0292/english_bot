@@ -30,6 +30,8 @@ AUDIO_DIR.mkdir(exist_ok=True)
 DAILY_LIMIT = 20
 
 LAST_VOICE_MSG: dict[int, int] = {}
+USER_ACTIVE_WORD: dict[int, dict] = {}
+USER_ACTIVE_VERB: dict[int, int] = {}
 
 
 class StudyStates(StatesGroup):
@@ -218,9 +220,11 @@ async def safe_answer(callback: CallbackQuery, text: str | None = None, alert: b
 def bottom_reply_kb():
     return ReplyKeyboardMarkup(
         keyboard=[
-            [KeyboardButton(text="📚 Yangi so‘z"), KeyboardButton(text="🔁 Takrorlash")],
-            [KeyboardButton(text="🔄 Fe’llar"), KeyboardButton(text="🎯 Test")],
-            [KeyboardButton(text="✍️ Yozish mashqi"), KeyboardButton(text="📊 Statistika")],
+            [KeyboardButton(text="📚 Yangi so‘z"), KeyboardButton(text="✅ Yodladim")],
+            [KeyboardButton(text="🔊 Ovoz"), KeyboardButton(text="🙈/👁 Tarjima")],
+            [KeyboardButton(text="🔁 Takrorlash"), KeyboardButton(text="🔄 Fe’llar")],
+            [KeyboardButton(text="🎯 Test"), KeyboardButton(text="✍️ Yozish mashqi")],
+            [KeyboardButton(text="📊 Statistika"), KeyboardButton(text="⏭ Keyingi kun")],
             [KeyboardButton(text="🏠 Asosiy menyu")],
         ],
         resize_keyboard=True,
@@ -231,17 +235,17 @@ def main_menu_kb(stats: dict, rev_count: int):
     kb = InlineKeyboardBuilder()
     kb.button(
         text=f"📚 Yangi so‘z ({stats['learned_today']}/{DAILY_LIMIT})",
-        callback_data="learn:next",
+        callback_data="l:n",
     )
     kb.button(
         text=f"🔁 3 kunlik takror ({rev_count})",
-        callback_data="rev:next",
+        callback_data="r:n",
     )
-    kb.button(text="🔄 Fe’llar (V1-V2-V3)", callback_data="verb:card")
-    kb.button(text="🎯 Test (4 variant)", callback_data="quiz:start")
-    kb.button(text="✍️ Yozish mashqi", callback_data="spell:start")
-    kb.button(text="📊 Statistika", callback_data="stats:show")
-    kb.button(text="⏭ Keyingi kun (+1)", callback_data="day:next")
+    kb.button(text="🔄 Fe’llar (V1-V2-V3)", callback_data="v:c")
+    kb.button(text="🎯 Test (4 variant)", callback_data="q:s")
+    kb.button(text="✍️ Yozish mashqi", callback_data="s:s")
+    kb.button(text="📊 Statistika", callback_data="st:s")
+    kb.button(text="⏭ Keyingi kun (+1)", callback_data="d:n")
     kb.adjust(2, 2, 2, 1)
     return kb.as_markup()
 
@@ -257,16 +261,22 @@ def build_word_payload(word_row, user_id: int, is_review: bool = False, hide_mea
     stats = get_stats(user_id)
     bar = progress_bar(stats["learned_today"], DAILY_LIMIT)
 
+    USER_ACTIVE_WORD[user_id] = {
+        "word_id": word_id,
+        "is_review": is_review,
+        "hide_meaning": hide_meaning,
+    }
+
     if is_review:
         header = f"🔁 <b>3 KUNLIK TAKROR</b>  •  <code>ID #{word_id}</code>"
         sub = f"📅 Kun: <b>{stats['current_day']}</b>  |  ⭐ <b>{stats['points']}</b>"
-        done_cb = f"rev:done:{word_id}"
+        done_cb = f"r:d:{word_id}"
         done_label = "✅ Takrorlandi (+15)"
     else:
         next_num = min(stats["learned_today"] + 1, DAILY_LIMIT)
         header = f"📘 <b>KUNLIK SO‘Z</b>  •  <code>ID #{word_id}</code>"
         sub = f"📊 Bugun: <b>{next_num} / {DAILY_LIMIT}</b>  <code>{bar}</code>"
-        done_cb = f"learn:done:{word_id}"
+        done_cb = f"l:d:{word_id}"
         done_label = "✅ Yodladim (+10)"
 
     meaning_block = (
@@ -284,34 +294,20 @@ def build_word_payload(word_row, user_id: int, is_review: bool = False, hide_mea
     )
 
     kb = InlineKeyboardBuilder()
-    kb.button(text="🔊 Ovoz", callback_data=f"audio:word:{word_id}")
+    kb.button(text="🔊 Ovoz", callback_data=f"a:w:{word_id}")
     toggle_mode = "show" if hide_meaning else "hide"
     toggle_label = "👁 Tarjimani ko‘rsat" if hide_meaning else "🙈 Yashirib sinash"
     kb.button(
         text=toggle_label,
-        callback_data=f"toggle:{toggle_mode}:{word_id}:{1 if is_review else 0}",
+        callback_data=f"t:{toggle_mode}:{word_id}:{1 if is_review else 0}",
     )
     kb.button(text=done_label, callback_data=done_cb)
-    kb.button(text="🏠 Menyu", callback_data="menu:home")
+    kb.button(text="🏠 Menyu", callback_data="m:h")
     kb.adjust(2, 1, 1)
     return text, kb.as_markup()
 
 
-async def render_word_message(
-    callback: CallbackQuery,
-    word_row,
-    user_id: int,
-    is_review: bool = False,
-    hide_meaning: bool = False,
-    delete_prev_voice: bool = True,
-):
-    if delete_prev_voice:
-        await clear_last_voice(callback.bot, callback.message.chat.id)
-    text, markup = build_word_payload(word_row, user_id, is_review, hide_meaning)
-    await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
-
-
-def build_verb_payload(verb_id: int | None = None):
+def build_verb_payload(user_id: int | None = None, verb_id: int | None = None):
     init_tables()
     conn = get_conn()
     cur = conn.cursor()
@@ -327,6 +323,9 @@ def build_verb_payload(verb_id: int | None = None):
         return None, None
 
     vid, v1, v2, v3, uz, example = row
+    if user_id is not None:
+        USER_ACTIVE_VERB[user_id] = vid
+
     text = (
         f"🔄 <b>FE’L SHAKLLARI (V1–V2–V3)</b>  •  <code>ID #{vid}</code>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
@@ -338,20 +337,43 @@ def build_verb_payload(verb_id: int | None = None):
     )
 
     kb = InlineKeyboardBuilder()
-    kb.button(text="🔊 Ovoz (V1-V2-V3)", callback_data=f"audio:verb:{vid}")
-    kb.button(text="🎯 V2/V3 Test", callback_data="verb:quiz")
-    kb.button(text="➡️ Keyingi fe’l (+10)", callback_data=f"verb:next:{vid}")
-    kb.button(text="🏠 Menyu", callback_data="menu:home")
+    kb.button(text="🔊 Ovoz (V1-V2-V3)", callback_data=f"a:v:{vid}")
+    kb.button(text="🎯 V2/V3 Test", callback_data="v:q")
+    kb.button(text="➡️ Keyingi fe’l (+10)", callback_data=f"v:n:{vid}")
+    kb.button(text="🏠 Menyu", callback_data="m:h")
     kb.adjust(2, 1, 1)
     return text, kb.as_markup()
 
 
-async def render_verb_card(callback: CallbackQuery, verb_id: int | None = None):
-    text, markup = build_verb_payload(verb_id)
-    if not text:
-        await safe_answer(callback, "Avval `python seed_words.py` ni bajaring", alert=True)
-        return
-    await callback.message.edit_text(text, reply_markup=markup, parse_mode="HTML")
+async def send_voice_for_user(bot: Bot, chat_id: int, kind: str, item_id: int):
+    conn = get_conn()
+    cur = conn.cursor()
+    if kind == "v":
+        cur.execute("SELECT v1, v2, v3 FROM verbs WHERE id = ?", (item_id,))
+        row = cur.fetchone()
+        spoken_text = f"{row[0]}. {row[1]}. {row[2]}." if row else None
+        caption = f"🔊 Fe’l #{item_id} • {row[0]} - {row[1]} - {row[2]}" if row else ""
+        cache_key = f"verb_{item_id}"
+    else:
+        cur.execute("SELECT en FROM words WHERE id = ?", (item_id,))
+        row = cur.fetchone()
+        spoken_text = row[0] if row else None
+        caption = f"🔊 #{item_id} • {row[0]}" if row else ""
+        cache_key = f"word_{item_id}"
+    conn.close()
+
+    if not spoken_text:
+        return False
+
+    await clear_last_voice(bot, chat_id)
+    audio_path = await asyncio.to_thread(generate_audio, cache_key, spoken_text)
+    sent = await bot.send_voice(
+        chat_id=chat_id,
+        voice=FSInputFile(audio_path),
+        caption=caption,
+    )
+    LAST_VOICE_MSG[chat_id] = sent.message_id
+    return True
 
 
 dp = Dispatcher()
@@ -366,11 +388,6 @@ async def cmd_start(message: Message, state: FSMContext):
     stats = get_stats(uid)
     rev_cnt = len(get_review_words(uid))
 
-    await message.answer(
-        "⌨️ Pastki menyu tugmalari faollashtirildi.",
-        reply_markup=bottom_reply_kb(),
-    )
-
     text = (
         f"<b>English 10K Trainer</b> ⚡\n"
         f"Salom, <b>{message.from_user.first_name}</b>!\n"
@@ -379,6 +396,7 @@ async def cmd_start(message: Message, state: FSMContext):
         f"📚 Bugungi limit: <b>{stats['learned_today']} / {DAILY_LIMIT}</b>  <code>{progress_bar(stats['learned_today'])}</code>\n"
         f"🔁 3 kunlik takror: <b>{rev_cnt} ta</b> so‘z"
     )
+    await message.answer(text, reply_markup=bottom_reply_kb(), parse_mode="HTML")
     await message.answer(text, reply_markup=main_menu_kb(stats, rev_cnt), parse_mode="HTML")
 
 
@@ -394,11 +412,82 @@ async def msg_learn_next(message: Message, state: FSMContext):
     if not word:
         await message.answer(
             f"🎯 <b>Bugungi {DAILY_LIMIT} ta yangi so‘z yakunlandi!</b>",
-            reply_markup=main_menu_kb(stats, rev_cnt),
+            reply_markup=bottom_reply_kb(),
             parse_mode="HTML",
         )
         return
     text, markup = build_word_payload(word, uid, is_review=False, hide_meaning=False)
+    await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+
+@dp.message(F.text == "✅ Yodladim")
+async def msg_mark_learned(message: Message, state: FSMContext):
+    await state.clear()
+    await clear_last_voice(message.bot, message.chat.id)
+    uid = message.from_user.id
+    active = USER_ACTIVE_WORD.get(uid)
+    if not active:
+        await message.answer("Avval <b>📚 Yangi so‘z</b> yoki <b>🔁 Takrorlash</b> ni bosing.", parse_mode="HTML")
+        return
+
+    word_id = active["word_id"]
+    if active["is_review"]:
+        complete_review_word(uid, word_id)
+        rev_words = get_review_words(uid)
+        stats = get_stats(uid)
+        if not rev_words:
+            USER_ACTIVE_WORD.pop(uid, None)
+            await message.answer(f"✅ <b>3 kunlik takrorlash yakunlandi!</b> ⭐ <b>{stats['points']}</b>", parse_mode="HTML")
+            return
+        text, markup = build_word_payload(rev_words[0], uid, is_review=True, hide_meaning=True)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+    else:
+        complete_new_word(uid, word_id)
+        stats = get_stats(uid)
+        next_word = get_next_new_word(uid)
+        if not next_word:
+            USER_ACTIVE_WORD.pop(uid, None)
+            await message.answer(
+                f"🏆 <b>Bugungi {DAILY_LIMIT} ta so‘z yodlandi!</b> ⭐ <b>{stats['points']}</b>",
+                parse_mode="HTML",
+            )
+            return
+        text, markup = build_word_payload(next_word, uid, is_review=False, hide_meaning=False)
+        await message.answer(text, reply_markup=markup, parse_mode="HTML")
+
+
+@dp.message(F.text == "🔊 Ovoz")
+async def msg_voice(message: Message):
+    uid = message.from_user.id
+    active = USER_ACTIVE_WORD.get(uid)
+    if active:
+        ok = await send_voice_for_user(message.bot, message.chat.id, "w", active["word_id"])
+        if ok:
+            return
+    vid = USER_ACTIVE_VERB.get(uid)
+    if vid:
+        ok = await send_voice_for_user(message.bot, message.chat.id, "v", vid)
+        if ok:
+            return
+    await message.answer("Avval so‘z yoki fe’l kartasini oching.")
+
+
+@dp.message(F.text == "🙈/👁 Tarjima")
+async def msg_toggle_meaning(message: Message):
+    uid = message.from_user.id
+    active = USER_ACTIVE_WORD.get(uid)
+    if not active:
+        await message.answer("Avval so‘z kartasini oching.")
+        return
+    new_hide = not active["hide_meaning"]
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT id, en, ipa, uz, example FROM words WHERE id = ?", (active["word_id"],))
+    row = cur.fetchone()
+    conn.close()
+    if not row:
+        return
+    text, markup = build_word_payload(row, uid, is_review=active["is_review"], hide_meaning=new_hide)
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
 
 
@@ -407,14 +496,9 @@ async def msg_rev_next(message: Message, state: FSMContext):
     await state.clear()
     await clear_last_voice(message.bot, message.chat.id)
     uid = message.from_user.id
-    stats = get_stats(uid)
     rev_words = get_review_words(uid)
     if not rev_words:
-        await message.answer(
-            "✨ <b>Hozircha 3 kunlik takror so‘zlari yo‘q.</b>",
-            reply_markup=main_menu_kb(stats, 0),
-            parse_mode="HTML",
-        )
+        await message.answer("✨ <b>Hozircha 3 kunlik takror so‘zlari yo‘q.</b>", parse_mode="HTML")
         return
     text, markup = build_word_payload(rev_words[0], uid, is_review=True, hide_meaning=True)
     await message.answer(text, reply_markup=markup, parse_mode="HTML")
@@ -424,7 +508,7 @@ async def msg_rev_next(message: Message, state: FSMContext):
 async def msg_verb_card(message: Message, state: FSMContext):
     await state.clear()
     await clear_last_voice(message.bot, message.chat.id)
-    text, markup = build_verb_payload()
+    text, markup = build_verb_payload(user_id=message.from_user.id)
     if not text:
         await message.answer("Fe’llar bazasi bo‘sh.")
         return
@@ -451,8 +535,8 @@ async def msg_quiz_start(message: Message, state: FSMContext):
     kb = InlineKeyboardBuilder()
     for opt_id, _, opt_uz in options:
         mark = "1" if opt_id == target[0] else "0"
-        kb.button(text=opt_uz, callback_data=f"quiz:ans:{mark}:{target[0]}")
-    kb.button(text="🏠 Menyu", callback_data="menu:home")
+        kb.button(text=opt_uz, callback_data=f"q:a:{mark}:{target[0]}")
+    kb.button(text="🏠 Menyu", callback_data="m:h")
     kb.adjust(1)
     await message.answer(
         f"🎯 <b>TEZ TEST</b>  •  <code>ID #{target[0]}</code>\n"
@@ -486,6 +570,36 @@ async def msg_spell_start(message: Message, state: FSMContext):
     )
 
 
+@dp.message(F.text == "⏭ Keyingi kun")
+async def msg_next_day(message: Message, state: FSMContext):
+    await state.clear()
+    await clear_last_voice(message.bot, message.chat.id)
+    uid = message.from_user.id
+    get_stats(uid)
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute(
+        """
+        UPDATE user_stats
+        SET current_day = current_day + 1,
+            learned_today = 0,
+            streak = streak + 1
+        WHERE user_id = ?
+        """,
+        (uid,),
+    )
+    conn.commit()
+    conn.close()
+    stats = get_stats(uid)
+    rev_cnt = len(get_review_words(uid))
+    await message.answer(
+        f"⏭ <b>{stats['current_day']}-kunga o‘tildi</b>\n"
+        f"📚 Bugungi <b>{DAILY_LIMIT} ta</b> yangi so‘z ochiq.\n"
+        f"🔁 3 kunlik takror: <b>{rev_cnt} ta</b> so‘z.",
+        parse_mode="HTML",
+    )
+
+
 @dp.message(Command("stat"))
 @dp.message(F.text == "📊 Statistika")
 async def msg_stats(message: Message, state: FSMContext):
@@ -512,14 +626,14 @@ async def msg_stats(message: Message, state: FSMContext):
     await message.answer(text, reply_markup=main_menu_kb(stats, rev_cnt), parse_mode="HTML")
 
 
-@dp.callback_query(F.data == "menu:home")
+@dp.callback_query(F.data == "m:h")
 async def cb_home(callback: CallbackQuery, state: FSMContext):
     await state.clear()
     await clear_last_voice(callback.bot, callback.message.chat.id)
     uid = callback.from_user.id
     stats = get_stats(uid)
     rev_cnt = len(get_review_words(uid))
-    await callback.message.edit_text(
+    await callback.message.answer(
         f"🏠 <b>Asosiy menyu</b>  •  Kun: <b>{stats['current_day']}</b>  •  ⭐ <b>{stats['points']}</b>",
         reply_markup=main_menu_kb(stats, rev_cnt),
         parse_mode="HTML",
@@ -527,7 +641,7 @@ async def cb_home(callback: CallbackQuery, state: FSMContext):
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data == "stats:show")
+@dp.callback_query(F.data == "st:s")
 async def cb_stats(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     uid = callback.from_user.id
@@ -537,7 +651,6 @@ async def cb_stats(callback: CallbackQuery):
     cur.execute("SELECT COUNT(*) FROM user_progress WHERE user_id = ?", (uid,))
     learned_total = cur.fetchone()[0]
     conn.close()
-
     rev_cnt = len(get_review_words(uid))
     text = (
         f"📊 <b>Statistika</b>\n"
@@ -549,11 +662,11 @@ async def cb_stats(callback: CallbackQuery):
         f"• Streak: <b>{stats['streak']} kun</b>\n"
         f"• Ball: <b>{stats['points']}</b>"
     )
-    await callback.message.edit_text(text, reply_markup=main_menu_kb(stats, rev_cnt), parse_mode="HTML")
+    await callback.message.answer(text, reply_markup=main_menu_kb(stats, rev_cnt), parse_mode="HTML")
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data == "day:next")
+@dp.callback_query(F.data == "d:n")
 async def cb_next_day(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     uid = callback.from_user.id
@@ -572,10 +685,9 @@ async def cb_next_day(callback: CallbackQuery):
     )
     conn.commit()
     conn.close()
-
     stats = get_stats(uid)
     rev_cnt = len(get_review_words(uid))
-    await callback.message.edit_text(
+    await callback.message.answer(
         f"⏭ <b>{stats['current_day']}-kunga o‘tildi</b>\n"
         f"📚 Bugungi <b>{DAILY_LIMIT} ta</b> yangi so‘z ochiq.\n"
         f"🔁 3 kunlik takror: <b>{rev_cnt} ta</b> so‘z.",
@@ -585,31 +697,27 @@ async def cb_next_day(callback: CallbackQuery):
     await safe_answer(callback, f"{stats['current_day']}-kun boshlandi")
 
 
-@dp.callback_query(F.data == "learn:next")
+@dp.callback_query(F.data == "l:n")
 async def cb_learn_next(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     uid = callback.from_user.id
     stats = get_stats(uid)
     rev_cnt = len(get_review_words(uid))
     word = get_next_new_word(uid)
-
     if not word:
-        await callback.message.edit_text(
-            f"🎯 <b>Bugungi {DAILY_LIMIT} ta yangi so‘z yakunlandi!</b>\n"
-            f"Endi <b>3 kunlik takror</b>, <b>Fe’llar (V1-V2-V3)</b> yoki <b>Test</b> bilan mashq qiling.",
+        await callback.message.answer(
+            f"🎯 <b>Bugungi {DAILY_LIMIT} ta yangi so‘z yakunlandi!</b>",
             reply_markup=main_menu_kb(stats, rev_cnt),
             parse_mode="HTML",
         )
         await safe_answer(callback, "Bugungi 20 ta so‘z bajarildi!")
         return
-
-    await render_word_message(
-        callback, word, uid, is_review=False, hide_meaning=False, delete_prev_voice=False
-    )
+    text, markup = build_word_payload(word, uid, is_review=False, hide_meaning=False)
+    await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data.startswith("toggle:"))
+@dp.callback_query(F.data.startswith("t:"))
 async def cb_toggle(callback: CallbackQuery):
     _, mode, word_id_str, is_rev_str = callback.data.split(":")
     word_id = int(word_id_str)
@@ -623,18 +731,14 @@ async def cb_toggle(callback: CallbackQuery):
     conn.close()
 
     if row:
-        await render_word_message(
-            callback,
-            row,
-            callback.from_user.id,
-            is_review=is_review,
-            hide_meaning=hide_meaning,
-            delete_prev_voice=False,
+        text, markup = build_word_payload(
+            row, callback.from_user.id, is_review=is_review, hide_meaning=hide_meaning
         )
+        await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data.startswith("learn:done:"))
+@dp.callback_query(F.data.startswith("l:d:"))
 async def cb_learn_done(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     word_id = int(callback.data.split(":")[2])
@@ -646,46 +750,40 @@ async def cb_learn_done(callback: CallbackQuery):
     next_word = get_next_new_word(uid)
 
     if not next_word:
-        await callback.message.edit_text(
+        await callback.message.answer(
             f"🏆 <b>Barakalla! Bugungi {DAILY_LIMIT} ta so‘z to‘liq yodlandi!</b>\n"
-            f"⭐ Jami ball: <b>{stats['points']}</b>\n"
-            f"3 kundan keyin bu so‘zlar avtomatik takrorlashga qaytadi.",
+            f"⭐ Jami ball: <b>{stats['points']}</b>",
             reply_markup=main_menu_kb(stats, rev_cnt),
             parse_mode="HTML",
         )
         await safe_answer(callback, "20/20 bajarildi! (+10)")
         return
 
-    await render_word_message(
-        callback, next_word, uid, is_review=False, hide_meaning=False, delete_prev_voice=False
-    )
+    text, markup = build_word_payload(next_word, uid, is_review=False, hide_meaning=False)
+    await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
     await safe_answer(callback, f"Yodlandi ({stats['learned_today']}/{DAILY_LIMIT}) • +10")
 
 
-@dp.callback_query(F.data == "rev:next")
+@dp.callback_query(F.data == "r:n")
 async def cb_rev_next(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     uid = callback.from_user.id
     stats = get_stats(uid)
     rev_words = get_review_words(uid)
-
     if not rev_words:
-        await callback.message.edit_text(
-            "✨ <b>Hozircha 3 kunlik takror so‘zlari yo‘q.</b>\n"
-            "So‘z yodlab, <i>Keyingi kun (+1)</i> ni 3 marta bosib tekshirishingiz mumkin.",
+        await callback.message.answer(
+            "✨ <b>Hozircha 3 kunlik takror so‘zlari yo‘q.</b>",
             reply_markup=main_menu_kb(stats, 0),
             parse_mode="HTML",
         )
         await safe_answer(callback)
         return
-
-    await render_word_message(
-        callback, rev_words[0], uid, is_review=True, hide_meaning=True, delete_prev_voice=False
-    )
+    text, markup = build_word_payload(rev_words[0], uid, is_review=True, hide_meaning=True)
+    await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data.startswith("rev:done:"))
+@dp.callback_query(F.data.startswith("r:d:"))
 async def cb_rev_done(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     word_id = int(callback.data.split(":")[2])
@@ -694,9 +792,8 @@ async def cb_rev_done(callback: CallbackQuery):
 
     stats = get_stats(uid)
     rev_words = get_review_words(uid)
-
     if not rev_words:
-        await callback.message.edit_text(
+        await callback.message.answer(
             f"✅ <b>3 kunlik takrorlash yakunlandi!</b>\n"
             f"⭐ Jami ball: <b>{stats['points']}</b>",
             reply_markup=main_menu_kb(stats, 0),
@@ -704,21 +801,23 @@ async def cb_rev_done(callback: CallbackQuery):
         )
         await safe_answer(callback, "Takrorlandi! (+15)")
         return
-
-    await render_word_message(
-        callback, rev_words[0], uid, is_review=True, hide_meaning=True, delete_prev_voice=False
-    )
+    text, markup = build_word_payload(rev_words[0], uid, is_review=True, hide_meaning=True)
+    await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
     await safe_answer(callback, "Takrorlandi! (+15)")
 
 
-@dp.callback_query(F.data == "verb:card")
+@dp.callback_query(F.data == "v:c")
 async def cb_verb_card(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
-    await render_verb_card(callback)
+    text, markup = build_verb_payload(user_id=callback.from_user.id)
+    if not text:
+        await safe_answer(callback, "Avval `python seed_words.py` ni bajaring", alert=True)
+        return
+    await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data.startswith("verb:next:"))
+@dp.callback_query(F.data.startswith("v:n:"))
 async def cb_verb_next(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     uid = callback.from_user.id
@@ -728,11 +827,12 @@ async def cb_verb_next(callback: CallbackQuery):
     cur.execute("UPDATE user_stats SET points = points + 10 WHERE user_id = ?", (uid,))
     conn.commit()
     conn.close()
-    await render_verb_card(callback)
+    text, markup = build_verb_payload(user_id=uid)
+    await callback.message.answer(text, reply_markup=markup, parse_mode="HTML")
     await safe_answer(callback, "Fe’l mashq qilindi (+10)")
 
 
-@dp.callback_query(F.data == "verb:quiz")
+@dp.callback_query(F.data == "v:q")
 async def cb_verb_quiz(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     init_tables()
@@ -751,21 +851,18 @@ async def cb_verb_quiz(callback: CallbackQuery):
     form_label = "3-shakli (Past Participle / V3)" if ask_v3 else "2-shakli (Past Simple / V2)"
     correct_text = target[3] if ask_v3 else target[2]
 
-    options = []
-    for r in rows:
-        val = r[3] if ask_v3 else r[2]
-        options.append((r[0], val))
+    options = [(r[0], r[3] if ask_v3 else r[2]) for r in rows]
     random.shuffle(options)
 
     kb = InlineKeyboardBuilder()
     for opt_id, opt_val in options:
         mark = "1" if opt_id == target[0] else "0"
-        kb.button(text=opt_val, callback_data=f"verb:ans:{mark}:{target[0]}:{correct_text}")
-    kb.button(text="🔄 Fe’llar kartasi", callback_data="verb:card")
-    kb.button(text="🏠 Menyu", callback_data="menu:home")
+        kb.button(text=opt_val, callback_data=f"v:a:{mark}:{target[0]}:{correct_text}")
+    kb.button(text="🔄 Fe’llar kartasi", callback_data="v:c")
+    kb.button(text="🏠 Menyu", callback_data="m:h")
     kb.adjust(1)
 
-    await callback.message.edit_text(
+    await callback.message.answer(
         f"🎯 <b>FE’L TESTI</b>  •  <code>ID #{target[0]}</code>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Asosiy fe’l: <b>{target[1]}</b> ({target[4]})\n"
@@ -776,7 +873,7 @@ async def cb_verb_quiz(callback: CallbackQuery):
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data.startswith("verb:ans:"))
+@dp.callback_query(F.data.startswith("v:a:"))
 async def cb_verb_ans(callback: CallbackQuery):
     parts = callback.data.split(":", 4)
     is_correct = parts[2] == "1"
@@ -797,54 +894,21 @@ async def cb_verb_ans(callback: CallbackQuery):
 
     stats = get_stats(uid)
     rev_cnt = len(get_review_words(uid))
-    await callback.message.edit_text(msg, reply_markup=main_menu_kb(stats, rev_cnt), parse_mode="HTML")
+    await callback.message.answer(msg, reply_markup=main_menu_kb(stats, rev_cnt), parse_mode="HTML")
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data.startswith("audio:"))
+@dp.callback_query(F.data.startswith("a:"))
 async def cb_audio(callback: CallbackQuery):
-    parts = callback.data.split(":")
-    kind = parts[1]
-    item_id = int(parts[2])
-    chat_id = callback.message.chat.id
-
-    conn = get_conn()
-    cur = conn.cursor()
-    if kind == "verb":
-        cur.execute("SELECT v1, v2, v3 FROM verbs WHERE id = ?", (item_id,))
-        row = cur.fetchone()
-        spoken_text = f"{row[0]}. {row[1]}. {row[2]}." if row else None
-        caption = f"🔊 Fe’l #{item_id} • {row[0]} - {row[1]} - {row[2]}" if row else ""
-        cache_key = f"verb_{item_id}"
-    else:
-        cur.execute("SELECT en FROM words WHERE id = ?", (item_id,))
-        row = cur.fetchone()
-        spoken_text = row[0] if row else None
-        caption = f"🔊 #{item_id} • {row[0]}" if row else ""
-        cache_key = f"word_{item_id}"
-    conn.close()
-
-    if not spoken_text:
+    _, kind, item_id_str = callback.data.split(":")
+    ok = await send_voice_for_user(callback.bot, callback.message.chat.id, kind, int(item_id_str))
+    if not ok:
         await safe_answer(callback, "Topilmadi", alert=True)
         return
-
-    await clear_last_voice(callback.bot, chat_id)
-
-    try:
-        audio_path = await asyncio.to_thread(generate_audio, cache_key, spoken_text)
-        sent = await callback.message.answer_voice(
-            voice=FSInputFile(audio_path),
-            caption=caption,
-        )
-        LAST_VOICE_MSG[chat_id] = sent.message_id
-    except Exception:
-        await safe_answer(callback, "Ovoz yaratishda xato", alert=True)
-        return
-
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data == "quiz:start")
+@dp.callback_query(F.data == "q:s")
 async def cb_quiz_start(callback: CallbackQuery):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     init_tables()
@@ -865,11 +929,11 @@ async def cb_quiz_start(callback: CallbackQuery):
     kb = InlineKeyboardBuilder()
     for opt_id, _, opt_uz in options:
         mark = "1" if opt_id == target[0] else "0"
-        kb.button(text=opt_uz, callback_data=f"quiz:ans:{mark}:{target[0]}")
-    kb.button(text="🏠 Menyu", callback_data="menu:home")
+        kb.button(text=opt_uz, callback_data=f"q:a:{mark}:{target[0]}")
+    kb.button(text="🏠 Menyu", callback_data="m:h")
     kb.adjust(1)
 
-    await callback.message.edit_text(
+    await callback.message.answer(
         f"🎯 <b>TEZ TEST</b>  •  <code>ID #{target[0]}</code>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"<b>{target[1]}</b> so‘zining tarjimasini toping:",
@@ -879,9 +943,9 @@ async def cb_quiz_start(callback: CallbackQuery):
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data.startswith("quiz:ans:"))
+@dp.callback_query(F.data.startswith("q:a:"))
 async def cb_quiz_ans(callback: CallbackQuery):
-    _, is_correct, word_id_str = callback.data.split(":")
+    _, _, is_correct, word_id_str = callback.data.split(":")
     uid = callback.from_user.id
     get_stats(uid)
 
@@ -897,11 +961,11 @@ async def cb_quiz_ans(callback: CallbackQuery):
 
     stats = get_stats(uid)
     rev_cnt = len(get_review_words(uid))
-    await callback.message.edit_text(msg, reply_markup=main_menu_kb(stats, rev_cnt), parse_mode="HTML")
+    await callback.message.answer(msg, reply_markup=main_menu_kb(stats, rev_cnt), parse_mode="HTML")
     await safe_answer(callback)
 
 
-@dp.callback_query(F.data == "spell:start")
+@dp.callback_query(F.data == "s:s")
 async def cb_spell_start(callback: CallbackQuery, state: FSMContext):
     await clear_last_voice(callback.bot, callback.message.chat.id)
     init_tables()
@@ -919,9 +983,9 @@ async def cb_spell_start(callback: CallbackQuery, state: FSMContext):
     await state.update_data(expected=row[1].lower(), word_id=row[0])
 
     kb = InlineKeyboardBuilder()
-    kb.button(text="🏠 Bekor qilish", callback_data="menu:home")
+    kb.button(text="🏠 Bekor qilish", callback_data="m:h")
 
-    await callback.message.edit_text(
+    await callback.message.answer(
         f"✍️ <b>YOZISH MASHQI</b>  •  <code>ID #{row[0]}</code>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
         f"Tarjima: <b>{row[2]}</b>\n"
