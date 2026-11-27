@@ -822,18 +822,33 @@ async def cb_quiz_start(callback: CallbackQuery):
 @dp.callback_query(F.data.startswith("q:a:"))
 async def cb_quiz_ans(callback: CallbackQuery):
     _, _, is_ok_str, word_id_str = callback.data.split(":")
+    word_id = int(word_id_str)
     uid = callback.from_user.id
     get_stats(uid)
 
+    conn = get_conn()
+    cur = conn.cursor()
+    cur.execute("SELECT en, uz FROM words WHERE id = ?", (word_id,))
+    word_row = cur.fetchone()
+
     if is_ok_str == "1":
-        conn = get_conn()
-        cur = conn.cursor()
         cur.execute("UPDATE user_stats SET points = points + 15 WHERE user_id = ?", (uid,))
         conn.commit()
-        conn.close()
-        msg = f"✅ <b>To‘g‘ri!</b> <code>#{word_id_str}</code> (+15 ball)"
+        if word_row:
+            msg = f"✅ <b>To‘g‘ri!</b> <code>#{word_id}</code> • <b>{word_row[0]}</b> = <b>{word_row[1]}</b> (+15 ball)"
+        else:
+            msg = f"✅ <b>To‘g‘ri!</b> <code>#{word_id}</code> (+15 ball)"
     else:
-        msg = f"❌ <b>Noto‘g‘ri!</b> <code>#{word_id_str}</code> — yana bir bor urinib ko‘ring."
+        conn.commit()
+        if word_row:
+            msg = (
+                f"❌ <b>Noto‘g‘ri!</b> <code>#{word_id}</code>\n"
+                f"🇬🇧 So‘z: <b>{word_row[0]}</b>\n"
+                f"✅ To‘g‘ri tarjima: <b>{word_row[1]}</b>"
+            )
+        else:
+            msg = f"❌ <b>Noto‘g‘ri!</b> <code>#{word_id}</code> — yana bir bor urinib ko‘ring."
+    conn.close()
 
     kb = InlineKeyboardBuilder()
     kb.button(text="🎯 Yana test", callback_data="q:s")
