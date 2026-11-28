@@ -64,6 +64,22 @@ BTN_QUIZ = "🎯 Mini-test"
 BTN_SPELL = "✍️ Spelling"
 BTN_PROFILE = "📊 Profil"
 BTN_NEXT_DAY = "⏭ Keyingi kun"
+BTN_FEEDBACK = "💬 Taklif/Shikoyat"
+
+MENU_BUTTONS = {
+    BTN_LEARN,
+    BTN_DONE,
+    BTN_TOGGLE,
+    BTN_VOICE,
+    BTN_REVIEW,
+    "🔁 Takror",
+    BTN_VERBS,
+    BTN_QUIZ,
+    BTN_SPELL,
+    BTN_PROFILE,
+    BTN_NEXT_DAY,
+    BTN_FEEDBACK,
+}
 
 LAST_VOICE_MSG: dict[int, int] = {}
 
@@ -71,6 +87,7 @@ LAST_VOICE_MSG: dict[int, int] = {}
 class StudyStates(StatesGroup):
     waiting_spelling = State()
     waiting_quiz_ans = State()
+    waiting_feedback = State()
 
 
 def esc(value) -> str:
@@ -462,6 +479,7 @@ def main_reply_kb() -> ReplyKeyboardMarkup:
             [KeyboardButton(text=BTN_REVIEW), KeyboardButton(text=BTN_VERBS)],
             [KeyboardButton(text=BTN_QUIZ), KeyboardButton(text=BTN_SPELL)],
             [KeyboardButton(text=BTN_PROFILE), KeyboardButton(text=BTN_NEXT_DAY)],
+            [KeyboardButton(text=BTN_FEEDBACK)],
         ],
         resize_keyboard=True,
         input_field_placeholder="Tugmani bosing yoki javob yozing...",
@@ -943,6 +961,80 @@ async def msg_profile(message: Message, state: FSMContext):
         f"• Ball: <b>{stats['points']}</b>".replace(",", " "),
         reply_markup=main_reply_kb(),
     )
+
+
+@dp.message(Command("feedback"))
+@dp.message(F.text == BTN_FEEDBACK)
+async def msg_feedback(message: Message, state: FSMContext):
+    await clear_last_voice(message.bot, message.chat.id)
+    await state.set_state(StudyStates.waiting_feedback)
+    await message.answer(
+        "💬 <b>Taklif va shikoyatlar</b>\n"
+        "━━━━━━━━━━━━━━━━━━━━\n"
+        "Fikr, taklif yoki xatolik haqida yozib yuboring — xabaringiz adminga yetkaziladi.\n"
+        "<i>Bekor qilish uchun /cancel bosing.</i>",
+        reply_markup=main_reply_kb(),
+    )
+
+
+@dp.message(StudyStates.waiting_feedback)
+async def receive_feedback(message: Message, state: FSMContext):
+    if not message.text:
+        await message.answer("Iltimos, taklifingizni matn ko‘rinishida yozing (bekor qilish: /cancel).")
+        return
+
+    if message.text in MENU_BUTTONS:
+        await state.clear()
+        await message.answer("Yuborish bekor qilindi. Kerakli bo‘limni qayta bosing.", reply_markup=main_reply_kb())
+        return
+
+    await state.clear()
+    u = message.from_user
+    uname = f"@{u.username}" if u.username else "yo‘q"
+
+    admin_text = (
+        f"📩 <b>Yangi taklif / shikoyat</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"👤 Ism: <b>{esc(u.first_name)}</b> ({uname})\n"
+        f"🆔 ID: <code>{u.id}</code>\n\n"
+        f"💬 {esc(message.text)}\n\n"
+        f"<i>Javob berish uchun shu xabarga Reply qiling.</i>"
+    )
+
+    try:
+        await message.bot.send_message(chat_id=ADMIN_ID, text=admin_text)
+        await message.answer(
+            "✅ <b>Xabaringiz adminga yuborildi!</b> Rahmat.",
+            reply_markup=main_reply_kb(),
+        )
+    except Exception:
+        log.exception("Adminga feedback yuborishda xato")
+        await message.answer(
+            "⚠️ Xabar yuborishda xatolik yuz berdi, birozdan keyin urinib ko‘ring.",
+            reply_markup=main_reply_kb(),
+        )
+
+
+@dp.message(F.from_user.id == ADMIN_ID, F.reply_to_message)
+async def admin_reply_feedback(message: Message):
+    replied = message.reply_to_message.text or ""
+    if "🆔 ID:" not in replied or not message.text:
+        return
+
+    try:
+        target_id_str = replied.split("🆔 ID:")[1].split()[0].strip()
+        target_id = int(target_id_str)
+        await message.bot.send_message(
+            chat_id=target_id,
+            text=(
+                f"👨‍💻 <b>Admin javobi:</b>\n"
+                f"━━━━━━━━━━━━━━━━━━━━\n"
+                f"{esc(message.text)}"
+            ),
+        )
+        await message.answer("✅ Javob foydalanuvchiga yuborildi.")
+    except Exception:
+        await message.answer("❌ Foydalanuvchiga javob yuborib bo‘lmadi.")
 
 
 # ───────────────────────────── HEALTH & MAIN ─────────────────────────────
